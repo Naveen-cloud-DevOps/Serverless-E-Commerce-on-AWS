@@ -1,4 +1,3 @@
-# ---------------- S3: static site + product images ----------------
 resource "aws_s3_bucket" "frontend" {
   bucket        = "${local.name}-frontend-${local.account_id}"
   force_destroy = !var.protect_data
@@ -132,12 +131,30 @@ resource "aws_cloudfront_cache_policy" "catalog" {
   }
 }
 
+# AWS managed policies (looked up by name instead of hardcoded IDs)
+data "aws_cloudfront_cache_policy" "optimized" {
+  name = "Managed-CachingOptimized"
+}
+
+data "aws_cloudfront_cache_policy" "disabled" {
+  name = "Managed-CachingDisabled"
+}
+
+data "aws_cloudfront_origin_request_policy" "all_viewer_no_host" {
+  name = "Managed-AllViewerExceptHostHeader"
+}
+
+# CloudFront needs a moment before a new cache policy can be attached
+resource "time_sleep" "cache_policy_propagation" {
+  depends_on      = [aws_cloudfront_cache_policy.catalog]
+  create_duration = "45s"
+}
+
 locals {
-  # AWS managed policies
-  cache_optimized          = "658327ea-f89d-4fab-a63d-7e88639e58f6"
-  cache_disabled           = "4135ea2d-6df8-4a32-9d3a-6e6a4d0a0bd0"
-  origin_all_viewer_no_host = "b689b0a8-53d0-40ab-baf2-68738e2966ac"
-  api_origin_domain        = replace(aws_apigatewayv2_api.this.api_endpoint, "https://", "")
+  cache_optimized           = data.aws_cloudfront_cache_policy.optimized.id
+  cache_disabled            = data.aws_cloudfront_cache_policy.disabled.id
+  origin_all_viewer_no_host = data.aws_cloudfront_origin_request_policy.all_viewer_no_host.id
+  api_origin_domain         = replace(aws_apigatewayv2_api.this.api_endpoint, "https://", "")
 }
 
 resource "aws_cloudfront_distribution" "this" {
@@ -147,6 +164,7 @@ resource "aws_cloudfront_distribution" "this" {
   price_class         = var.cloudfront_price_class
   web_acl_id          = aws_wafv2_web_acl.edge.arn
   comment             = local.name
+  depends_on          = [time_sleep.cache_policy_propagation]
 
   origin {
     origin_id                = "s3"

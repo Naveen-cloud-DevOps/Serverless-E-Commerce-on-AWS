@@ -1,0 +1,86 @@
+name: backend
+
+on:
+  workflow_run:
+    workflows: ["deploy"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:   # lets you run it manually from the Actions tab
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  backend:
+    name: Backend (Lambdas + Seed Data)
+    runs-on: ubuntu-latest
+
+    # Run only after a SUCCESSFUL push deploy (infra + frontend), or when started manually
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Wait until all Lambdas are updated
+        run: |
+          for fn in shop-dev-catalog shop-dev-cart shop-dev-orders; do
+            aws lambda wait function-updated --function-name "$fn"
+            echo "$fn ready"
+          done
+
+      - name: Seed products (only if table is empty)
+        env:
+          TABLE: shop-dev-products
+        run: |
+          COUNT=$(aws dynamodb scan --table-name "$TABLE" --select COUNT --query Count --output text)
+          echo "existing items: $COUNT"
+          if [ "$COUNT" = "0" ]; then
+            pip install boto3
+            python3 scripts/seed_products.py "$TABLE" "$AWS_REGION"
+          else
+            echo "Table already has data - skipping seed"
+          fi
+
+      - name: Verify catalog Lambda
+        run: |
+          aws lambda invoke \
+            --function-name shop-dev-catalog \
+            --cli-binary-format raw-in-base64-out \
+            --payload '{"routeKey":"GET /api/products"}' \
+            out.json > /dev/null
+          python3 - <<'PY'
+          import json
+          r = json.load(open("out.json"))
+          assert r.get("statusCode") == 200, r
+          n = len(json.loads(r["body"])["items"])
+          assert n > 0, "no products returned"
+          print(f"catalog OK - {n} products")
+          PY
+
+      - name: Verify cart and orders Lambdas respond (auth-less call must return 500/handled, not crash on import)
+        run: |
+          for fn in shop-dev-cart shop-dev-orders; do
+            aws lambda invoke --function-name "$fn" \
+              --cli-binary-format raw-in-base64-out \
+              --payload '{"routeKey":"GET /api/ping"}' out-$fn.json > meta.json
+            if grep -q FunctionError meta.json; then
+              echo "$fn failed to load:"; cat out-$fn.json; exit 1
+            fi
+            echo "$fn loads OK"
+          done

@@ -50,6 +50,11 @@ variable "cloudfront_price_class" {
   default = "PriceClass_200"
 }
 
+variable "enable_aurora" {
+  description = "Aurora Serverless v2 for orders. Keep false in sandboxes that block RDS; orders then use DynamoDB."
+  type        = bool
+  default     = false
+}
 
 
 

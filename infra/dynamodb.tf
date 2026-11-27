@@ -40,3 +40,23 @@ resource "aws_dynamodb_table" "carts" {
   server_side_encryption { enabled = true }
   deletion_protection_enabled = var.protect_data
 }
+
+resource "aws_dynamodb_table" "orders" {
+  name         = "${local.name}-orders"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "userId"
+  range_key    = "orderId"
+
+  attribute {
+    name = "userId"
+    type = "S"
+  }
+  attribute {
+    name = "orderId"
+    type = "S"
+  }
+
+  point_in_time_recovery { enabled = true }
+  server_side_encryption { enabled = true }
+  deletion_protection_enabled = var.protect_data
+}
