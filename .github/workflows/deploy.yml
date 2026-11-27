@@ -1,9 +1,13 @@
+
 name: deploy
+
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   pull_request:
-    branches: [main]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -13,57 +17,250 @@ env:
   TF_IN_AUTOMATION: "1"
 
 jobs:
+
   infra:
+    name: Terraform Infrastructure
     runs-on: ubuntu-latest
-    defaults: { run: { working-directory: infra } }
+
+    defaults:
+      run:
+        working-directory: infra
+
+    outputs:
+      bucket: ${{ steps.out.outputs.bucket }}
+      dist: ${{ steps.out.outputs.dist }}
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
+
+      # 1. Checkout repository
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Configure AWS credentials
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
-      - uses: hashicorp/setup-terraform@v3
-        with: { terraform_version: 1.10.5, terraform_wrapper: false }
-      - run: |
+
+      # 3. Verify AWS identity
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      # 4. Setup Terraform
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+
+      # 5. Create Terraform state bucket if missing
+      - name: Create Terraform State Bucket
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: |
+          if ! aws s3api head-bucket \
+            --bucket "$TF_STATE_BUCKET" 2>/dev/null; then
+
+            echo "Creating Terraform state bucket..."
+
+            aws s3api create-bucket \
+              --bucket "$TF_STATE_BUCKET" \
+              --region "$AWS_REGION"
+
+          else
+            echo "Terraform state bucket already exists."
+          fi
+
+          # Enable bucket versioning
+          aws s3api put-bucket-versioning \
+            --bucket "$TF_STATE_BUCKET" \
+            --versioning-configuration Status=Enabled
+
+          # Enable server-side encryption
+          aws s3api put-bucket-encryption \
+            --bucket "$TF_STATE_BUCKET" \
+            --server-side-encryption-configuration \
+            '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+
+          # Block public access
+          aws s3api put-public-access-block \
+            --bucket "$TF_STATE_BUCKET" \
+            --public-access-block-configuration \
+            BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+
+      # 6. Configure Terraform backend
+      - name: Configure Terraform Backend
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: |
           cat > backend.tf <<TF
           terraform {
             backend "s3" {
-              bucket       = "${{ secrets.TF_STATE_BUCKET }}"
+              bucket       = "${TF_STATE_BUCKET}"
               key          = "shop/dev/terraform.tfstate"
-              region       = "${{ env.AWS_REGION }}"
+              region       = "${AWS_REGION}"
               encrypt      = true
               use_lockfile = true
             }
           }
           TF
-      - run: terraform init -input=false
-      - run: terraform validate
-      - run: terraform plan -input=false -out=tfplan
-      - if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+      # 7. Terraform Init
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      # 8. Terraform Validate
+      - name: Terraform Validate
+        run: terraform validate
+
+      # 9. Terraform Plan
+      - name: Terraform Plan
+        run: terraform plan -input=false -out=tfplan
+
+      # 10. Terraform Apply (main branch only)
+      - name: Terraform Apply
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: terraform apply -input=false -auto-approve tfplan
-      - if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+      # 11. Export Terraform outputs
+      - name: Export Terraform Outputs
         id: out
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           echo "bucket=$(terraform output -raw frontend_bucket)" >> "$GITHUB_OUTPUT"
           echo "dist=$(terraform output -raw cloudfront_distribution_id)" >> "$GITHUB_OUTPUT"
-    outputs:
-      bucket: ${{ steps.out.outputs.bucket }}
-      dist: ${{ steps.out.outputs.dist }}
+
+  # ==========================================
+  # FRONTEND DEPLOYMENT
+  # ==========================================
 
   frontend:
+    name: Deploy Frontend
     needs: infra
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
+
+      # 1. Checkout repository
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Configure AWS credentials
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
-      - run: aws s3 sync frontend "s3://${{ needs.infra.outputs.bucket }}" --delete --exclude "config.js"
-      - run: aws cloudfront create-invalidation --distribution-id "${{ needs.infra.outputs.dist }}" --paths "/*"
+
+      # 3. Deploy frontend to S3
+      - name: Deploy Frontend to S3
+        run: |
+          aws s3 sync frontend \
+            "s3://${{ needs.infra.outputs.bucket }}" \
+            --delete \
+            --exclude "config.js"
+
+      # 4. Invalidate CloudFront cache
+      - name: CloudFront Invalidation
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "${{ needs.infra.outputs.dist }}" \
+            --paths "/*"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# name: deploy
+# on:
+#   push:
+#     branches: [main]
+#   pull_request:
+#     branches: [main]
+
+# permissions:
+#   contents: read
+
+# env:
+#   AWS_REGION: us-east-1
+#   TF_IN_AUTOMATION: "1"
+
+# jobs:
+#   infra:
+#     runs-on: ubuntu-latest
+#     defaults: { run: { working-directory: infra } }
+#     steps:
+#       - uses: actions/checkout@v4
+#       - uses: aws-actions/configure-aws-credentials@v4
+#         with:
+#           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+#           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+#           aws-region: ${{ env.AWS_REGION }}
+#       - uses: hashicorp/setup-terraform@v3
+#         with: { terraform_version: 1.10.5, terraform_wrapper: false }
+#       - run: |
+#           cat > backend.tf <<TF
+#           terraform {
+#             backend "s3" {
+#               bucket       = "${{ secrets.TF_STATE_BUCKET }}"
+#               key          = "shop/dev/terraform.tfstate"
+#               region       = "${{ env.AWS_REGION }}"
+#               encrypt      = true
+#               use_lockfile = true
+#             }
+#           }
+#           TF
+#       - run: terraform init -input=false
+#       - run: terraform validate
+#       - run: terraform plan -input=false -out=tfplan
+#       - if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+#         run: terraform apply -input=false -auto-approve tfplan
+#       - if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+#         id: out
+#         run: |
+#           echo "bucket=$(terraform output -raw frontend_bucket)" >> "$GITHUB_OUTPUT"
+#           echo "dist=$(terraform output -raw cloudfront_distribution_id)" >> "$GITHUB_OUTPUT"
+#     outputs:
+#       bucket: ${{ steps.out.outputs.bucket }}
+#       dist: ${{ steps.out.outputs.dist }}
+
+#   frontend:
+#     needs: infra
+#     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+#     runs-on: ubuntu-latest
+#     steps:
+#       - uses: actions/checkout@v4
+#       - uses: aws-actions/configure-aws-credentials@v4
+#         with:
+#           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+#           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+#           aws-region: ${{ env.AWS_REGION }}
+#       - run: aws s3 sync frontend "s3://${{ needs.infra.outputs.bucket }}" --delete --exclude "config.js"
+#       - run: aws cloudfront create-invalidation --distribution-id "${{ needs.infra.outputs.dist }}" --paths "/*"
 
 
 
