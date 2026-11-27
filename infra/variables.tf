@@ -44,7 +44,12 @@ variable "log_retention_days" {
   type    = number
   default = 14
 }
+
 variable "cloudfront_price_class" {
   type    = string
   default = "PriceClass_200"
 }
+
+
+
+
