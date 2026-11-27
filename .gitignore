@@ -4,3 +4,4 @@
 infra/backend.tf
 __pycache__/
 *.zip
+*.terraform.lock.hcl
