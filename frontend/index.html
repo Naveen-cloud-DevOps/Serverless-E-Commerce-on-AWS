@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Serverless Shop</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>Serverless Shop</h1>
+    <form id="search-form"><input id="q" type="search" placeholder="Search products…" aria-label="Search"><button>Search</button></form>
+    <button id="auth-btn">Sign in</button>
+  </header>
+  <div id="notice" role="status" hidden></div>
+  <main>
+    <section id="products" aria-label="Products"></section>
+    <aside id="cart-panel">
+      <h2>Your cart</h2>
+      <div id="cart"><p class="muted">Sign in to use the cart.</p></div>
+      <button id="checkout" hidden>Checkout</button>
+      <h2>Orders</h2>
+      <div id="orders"><p class="muted">Sign in to see orders.</p></div>
+    </aside>
+  </main>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

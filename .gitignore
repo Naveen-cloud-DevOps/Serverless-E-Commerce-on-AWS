@@ -1,0 +1,6 @@
+.terraform/
+*.tfstate*
+.build/
+infra/backend.tf
+__pycache__/
+*.zip
